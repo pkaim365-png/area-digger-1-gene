@@ -52,7 +52,7 @@ public class AreaDiggerMod implements ClientModInitializer {
                 say(ctx, "Auto Eat: " + onOff(cfg.autoEat) + " (jedz przy glodzie <= " + cfg.eatBelow + ")");
                 say(ctx, "Auto Repair: zawsze wlaczone - /repair co 15 min (od razu po starcie)");
                 say(ctx, "Auto Replace: " + onOff(cfg.autoReplace));
-                say(ctx, "Petla: " + onOff(cfg.loop) + " (nowy cykl gdy >= " + cfg.loopPercent + "% obszaru wrocilo)");
+                say(ctx, "Petla: " + cfg.loopCount + " cykli (nowy cykl gdy >= " + cfg.loopPercent + "% obszaru wrocilo)");
                 for (int i = 0; i < 3; i++) {
                     String c = cfg.timerCommands[i];
                     say(ctx, "Timer " + (i + 1) + ": "
@@ -61,7 +61,13 @@ public class AreaDiggerMod implements ClientModInitializer {
                 return 1;
             }));
 
-            root.then(toggle("loop", v -> cfg.loop = v, "Petla (czekaj na odnowienie i kop od nowa)"));
+            root.then(ClientCommandManager.literal("loop")
+                .then(ClientCommandManager.argument("value", IntegerArgumentType.integer(1, 1000000)).executes(ctx -> {
+                    cfg.loopCount = IntegerArgumentType.getInteger(ctx, "value");
+                    cfg.save();
+                    say(ctx, "Liczba cykli: " + cfg.loopCount + " (1 = jeden cykl bez petli). Licznik zeruje sie przy kazdym /dig start.");
+                    return 1;
+                })));
 
             root.then(ClientCommandManager.literal("looppct")
                 .then(ClientCommandManager.argument("value", IntegerArgumentType.integer(1, 100)).executes(ctx -> {

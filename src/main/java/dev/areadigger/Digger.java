@@ -116,7 +116,7 @@ public class Digger {
         if (phase == PH_ENTRY) detail = preState == 0 ? ", centrowanie i ustawianie kata" : ", marsz w prawo";
         else if (phase == PH_SWEEP || phase == PH_ROWS) detail = ", rzad " + rowA + "/" + (length - 1) + ", krok " + (sweepState + 1) + "/3";
         else if (phase == PH_UPPER && wps != null) detail = ", punkt " + wpIdx + "/" + wps.length;
-        else if (phase == PH_WAIT) detail = " (cykl " + cycle + ")";
+        else if (phase == PH_WAIT) detail = " (cykl " + cycle + "/" + cfg.loopCount + ")";
         return "Aktywny: " + length + "x" + width + "x" + height + ", faza " + phase + " (" + PH_NAMES[phase] + ")" + detail;
     }
 
@@ -295,10 +295,17 @@ public class Digger {
             double dz = c.z - p.getZ();
             double dist = Math.sqrt(dx * dx + dz * dz);
             smoothLook(p, fwdYaw, PH0_PITCH);
-            if (dist >= 0.05) {
+            if (dist >= 0.05 && !(walkTicks > 200 && dist < 0.3)) {
+                BlockPos bl = dist > 0.6 ? blockerToward(mc.level, p, dx, dz) : null;
+                if (bl != null) { // cos zablokowalo droge na start (np. odnowiony blok) - kopiemy
+                    mine(mc, p, bl, false);
+                    if (!active) return;
+                    walkTicks++;
+                    return;
+                }
                 if (dist < 0.6) mc.options.keyShift.setDown(true); // ostatnie centymetry na shifcie
                 moveToward(mc, p, dx, dz, false);
-                if (++walkTicks > 600) stop(mc, "Nie moge wycentrowac sie na bloku - stop.");
+                if (++walkTicks > 1200) stop(mc, "Nie moge wycentrowac sie na bloku - stop.");
                 return;
             }
             float dyaw = Mth.wrapDegrees(fwdYaw - p.getYRot());
@@ -428,8 +435,14 @@ public class Digger {
                         + ", centrowanie i kat " + fwdYaw + " / " + SWEEP_PITCH), true);
                 }
                 smoothLook(p, fwdYaw, SWEEP_PITCH);
-                if (dist >= 0.05) {
+                if (dist >= 0.05 && !(walkTicks > 200 && dist < 0.3)) {
                     if (dist < 0.6) mc.options.keyShift.setDown(true); // ostatnie centymetry na shifcie
+                    BlockPos bl = dist > 0.6 ? blockerToward(level, p, dx, dz) : null;
+                    if (bl != null) {
+                        mine(mc, p, bl, false);
+                        walkTicks++;
+                        return;
+                    }
                     moveToward(mc, p, dx, dz, false);
                     if (++walkTicks > 1200) stop(mc, "Nie moge wycentrowac sie na bloku - stop.");
                     return;
@@ -460,7 +473,29 @@ public class Digger {
                 digCrosshair(mc, p);
                 if (!active) return;
                 if (!approachT(mc, p, tgt)) {
-                    if (++walkTicks > 800) stop(mc, "Utknal podczas przejscia - stop.");
+                    if (++walkTicks > 800) { // utknal - nie zatrzymujemy moda, konczymy to przejscie
+                        p.displayClientMessage(Component.literal("[AreaDigger] Utknal w przejsciu - jade dalej."), false);
+                        finishTicks = FINISH_TICKS;
+                        walkTicks = 0;
+                        passes++;
+                        dirRight = !dirRight;
+                        if (rowA >= length - 1) {
+                            endOfSweep(mc, p);
+                        } else {
+                            advanceTo = Mth.clamp(rowA + rowDir * rowStep, 0, length - 1);
+                            sweepNext(0);
+                        }
+                        return;
+                    }
+                    if (walkTicks > 100) { // dlugo bez postepu - pewnie blok na nogach/glowie z boku: wykop go
+                        int sg = dirRight ? 1 : -1;
+                        BlockPos bl = blockerToward(level, p, right.getStepX() * sg, right.getStepZ() * sg);
+                        if (bl != null) {
+                            mine(mc, p, bl, false);
+                        } else {
+                            smoothLook(p, fwdYaw, SWEEP_PITCH); // wroc do kata kopania
+                        }
+                    }
                     return;
                 }
                 if (finishTicks < FINISH_TICKS && crosshairOnBlock(mc, p)) { // dokop to, co jeszcze pod celownikiem
@@ -518,14 +553,23 @@ public class Digger {
         }
         if (cornerState == 0) {
             smoothLook(p, fwdYaw, 0f);
-            if (dist < 0.05) {
+            if (dist < 0.05 || (walkTicks > 200 && dist < 0.3)) {
                 walkTicks = 0;
                 cornerState = 1;
                 return;
             }
+            if (++walkTicks > 1500) { // nie dalo sie dojsc do rogu - nie zatrzymujemy moda, jedziemy dalej
+                p.displayClientMessage(Component.literal("[AreaDigger] Nie moge dojsc do rogu - ide dalej do gornych warstw."), false);
+                beginUpper(mc, p);
+                return;
+            }
+            BlockPos bl = dist > 0.6 ? blockerToward(mc.level, p, dx, dz) : null;
+            if (bl != null) { // blok na drodze - kopiemy
+                mine(mc, p, bl, false);
+                return;
+            }
             if (dist < 0.6) mc.options.keyShift.setDown(true);
             moveToward(mc, p, dx, dz, dist > 4.0 && p.getFoodData().getFoodLevel() > 6);
-            if (++walkTicks > 1500) stop(mc, "Nie moge dojsc do dalekiego prawego rogu - stop.");
             return;
         }
         // stan 1: stoimy w rogu, glowa plynnie idzie prosto w gore
@@ -656,12 +700,19 @@ public class Digger {
         }
 
         // glowa: prosto w gore, kierunek zablokowany; ruch klawiszami wzgledem tego kierunku
-        smoothLook(p, fwdYaw, -90f);
-        moveToward(mc, p, dx, dz, p.getFoodData().getFoodLevel() > 6);
-        if (++walkTicks > 600) {
-            stop(mc, "Utknal w drodze do punktu " + wpIdx + " - stop.");
+        if (++walkTicks > 600) { // utknal - pomijamy ten punkt zamiast zatrzymywac moda
+            wpIdx++;
+            walkTicks = 0;
+            curTarget = null;
             return;
         }
+        BlockPos bl = blockerToward(level, p, dx, dz);
+        if (bl != null) { // blok na drodze (nogi/glowa) - kopiemy go, glowa sama sie obroci
+            mine(mc, p, bl, false);
+            return;
+        }
+        smoothLook(p, fwdYaw, -90f);
+        moveToward(mc, p, dx, dz, p.getFoodData().getFoodLevel() > 6);
 
         BlockPos target = pick(mc, p, columnAbove(p));
         if (target != null) mine(mc, p, target, true);
@@ -710,9 +761,15 @@ public class Digger {
             double dx = tx - p.getX();
             double dz = tz - p.getZ();
             double dist = Math.sqrt(dx * dx + dz * dz);
-            if (dist < thr) {
+            if (dist < thr || (homeState == 1 && walkTicks > 200 && dist < 0.3)) {
                 homeState++;
                 walkTicks = 0;
+                return;
+            }
+            BlockPos bl = dist > 0.6 ? blockerToward(mc.level, p, dx, dz) : null;
+            if (bl != null) { // blok na drodze powrotnej - kopiemy
+                if (++walkTicks > 2400) homeState = 2;
+                mine(mc, p, bl, false);
                 return;
             }
             if (!(homeState == 1 && dist < 0.6)) { // przy samym celu nie kreci juz glowa
@@ -721,19 +778,22 @@ public class Digger {
             }
             if (homeState == 1 && dist < 0.6) mc.options.keyShift.setDown(true);
             moveToward(mc, p, dx, dz, homeState == 0 && dist > 3.0 && p.getFoodData().getFoodLevel() > 6);
-            if (++walkTicks > 1200) stop(mc, "Nie moge wrocic na miejsce startu - stop.");
+            if (++walkTicks > 1200) { // nie dalo sie wrocic dokladnie - nie stopujemy, tylko jedziemy dalej
+                p.displayClientMessage(Component.literal("[AreaDigger] Nie moge dojsc dokladnie na start - kontynuuje."), false);
+                homeState = 2;
+            }
             return;
         }
         smoothLook(p, homeYaw, homePitch);
         if (Math.abs(Mth.wrapDegrees(homeYaw - p.getYRot())) < 1.5f
             && Math.abs(homePitch - p.getXRot()) < 1.5f) {
-            if (cfg.loop) {
+            if (cycle < cfg.loopCount) {
                 phase = PH_WAIT;
                 tickCounter = 0;
-                p.displayClientMessage(Component.literal("[AreaDigger] Wrocilem (cykl " + cycle
-                    + " gotowy). Czekam na odnowienie obszaru."), false);
+                p.displayClientMessage(Component.literal("[AreaDigger] Wrocilem (cykl " + cycle + "/"
+                    + cfg.loopCount + " gotowy). Czekam na odnowienie obszaru."), false);
             } else {
-                stop(mc, "Gotowe! Wrocilem na miejsce startu.");
+                stop(mc, "Gotowe! Wykonano " + cycle + " z " + cfg.loopCount + " cykli, wrocilem na miejsce startu.");
             }
         }
     }
@@ -777,12 +837,12 @@ public class Digger {
     private void phaseWait(Minecraft mc, LocalPlayer p) {
         if (tickCounter % 20 != 0) return;
         if (regrown(mc.level)) {
-            p.displayClientMessage(Component.literal("[AreaDigger] Obszar sie odnowil - start cyklu " + (cycle + 1) + "."), false);
+            p.displayClientMessage(Component.literal("[AreaDigger] Obszar sie odnowil - start cyklu " + (cycle + 1) + "/" + cfg.loopCount + "."), false);
             restart();
             return;
         }
         p.displayClientMessage(Component.literal("Czekam na odnowienie obszaru: " + filledPercent(mc.level)
-            + "% wypelnione, wymagane " + cfg.loopPercent + "% (cykl " + cycle + " gotowy)"), true);
+            + "% wypelnione, wymagane " + cfg.loopPercent + "% (cykl " + cycle + "/" + cfg.loopCount + " gotowy)"), true);
         if (tickCounter % 600 == 0) { // co 30 s wiadomosc na czacie, zeby bylo widac dlaczego stoi
             p.displayClientMessage(Component.literal("[AreaDigger] Nadal czekam: obszar wypelniony w "
                 + filledPercent(mc.level) + "%, a start nastapi przy " + cfg.loopPercent
@@ -863,6 +923,35 @@ public class Digger {
         if (a < 0.4f) return d;
         float step = (a * 0.22f + 0.6f) * (0.85f + rnd.nextFloat() * 0.3f);
         return Math.copySign(Math.min(step, Math.min(a, 14f)), d);
+    }
+
+    /**
+     * Blok na poziomie nog/glowy tuz przed postacia w kierunku (dx, dz), ktory blokuje droge.
+     * Tylko z kopanego obszaru (poza nim mod nic nie kopie). Dzieki temu powrot, marsz do rogu i wezyk
+     * gornych warstw nie utykaja na blokach, ktore zostaly lub odnowily sie w trakcie kopania.
+     */
+    private BlockPos blockerToward(Level level, LocalPlayer p, double dx, double dz) {
+        double len = Math.sqrt(dx * dx + dz * dz);
+        if (len < 0.05) return null;
+        double ux = dx / len;
+        double uz = dz / len;
+        int cx = p.getBlockX();
+        int cz = p.getBlockZ();
+        int fy = p.getBlockY();
+        double[][] probes = {{ux, uz}, {ux, 0}, {0, uz}};
+        for (double[] pr : probes) {
+            if (Math.abs(pr[0]) < 0.3 && Math.abs(pr[1]) < 0.3) continue;
+            int bx = Mth.floor(p.getX() + pr[0] * 0.8);
+            int bz = Mth.floor(p.getZ() + pr[1] * 0.8);
+            if (bx == cx && bz == cz) continue;
+            for (int y = 0; y < 2; y++) {
+                BlockPos bp = new BlockPos(bx, fy + y, bz);
+                if (!inArea(bp)) continue;
+                BlockState st = level.getBlockState(bp);
+                if (!st.isAir() && !st.getCollisionShape(level, bp).isEmpty()) return bp;
+            }
+        }
+        return null;
     }
 
     /** Naciska klawisze tak, zeby isc w kierunku (dx,dz) niezaleznie od tego, gdzie patrzy glowa. */

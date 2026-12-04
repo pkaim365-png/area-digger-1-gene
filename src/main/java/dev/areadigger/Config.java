@@ -13,7 +13,7 @@ public class Config {
     public int eatBelow = 14;            // jedz gdy glod <= tej wartosci (0-20)
     public int repairPercent = 20;       // prog wytrzymalosci (%) - uzywany przez Auto Replace
     public boolean autoReplace = true;   // zamien kilof na lepszy z hotbara
-    public boolean loop = true;          // po skonczeniu czekaj na odnowienie obszaru i kop od nowa
+    public int loopCount = 10000;        // ile cykli (petli) wykonac; licznik zeruje sie przy kazdym /dig start
     public int loopPercent = 75;        // start nowego cyklu gdy tyle % obszaru znow jest wypelnione
     public String[] timerCommands = {"", "", ""};
     public int[] timerMinutes = {1, 1, 1};
@@ -52,5 +52,6 @@ public class Config {
         if (timerCommands == null || timerCommands.length != 3) timerCommands = new String[]{"", "", ""};
         if (timerMinutes == null || timerMinutes.length != 3) timerMinutes = new int[]{1, 1, 1};
         if (loopPercent < 1 || loopPercent > 100) loopPercent = 75;
+        if (loopCount < 1) loopCount = 10000;
     }
 }
